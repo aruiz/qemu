@@ -143,7 +143,6 @@ void gd4_hw_gl_flushed(void *vc);
 void gd4_update_scale(VirtualConsole4 *vc, int ww, int wh, int fbw, int fbh);
 
 /* ui/gtk4-gl-area.c */
-void gd4_gl_area_init(VirtualConsole4 *vc);
 void gd4_gl_area_draw(VirtualConsole4 *vc);
 void gd4_gl_area_update(DisplayChangeListener *dcl,
                         int x, int y, int w, int h);

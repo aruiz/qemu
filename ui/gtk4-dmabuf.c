@@ -22,15 +22,6 @@
 #include <drm_fourcc.h>
 #endif
 
-struct Gtk4DmabufState {
-    VirtualConsole4 *vc;
-    GdkDmabufTextureBuilder *builder;
-    GdkTexture *current_texture;
-    GdkTexture *previous_texture;
-    QemuDmaBuf *current_dmabuf;
-    bool scanout_active;
-};
-
 static void gd4_dmabuf_texture_released(gpointer data)
 {
     QemuDmaBuf *dmabuf = data;

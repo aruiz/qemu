@@ -49,13 +49,8 @@
 #include "system/runstate.h"
 #include "system/system.h"
 #include "keymaps.h"
-#include "chardev/char.h"
 #include "qom/object.h"
 
-#define VC_WINDOW_X_MIN  320
-#define VC_WINDOW_Y_MIN  240
-#define VC_TERM_X_MIN     80
-#define VC_TERM_Y_MIN     25
 #define VC_SCALE_MIN    0.25
 #define VC_SCALE_MAX       4
 #define VC_SCALE_STEP   0.25
@@ -1438,7 +1433,6 @@ static void gtk4_display_init(DisplayState *ds, DisplayOptions *opts)
     bind_textdomain_codeset("qemu", "UTF-8");
     textdomain("qemu");
 
-    GdkDisplay *display = gtk_widget_get_display(s->window);
     if (s->opts->has_show_cursor && s->opts->show_cursor) {
         s->null_cursor = NULL;
     } else {
@@ -1510,8 +1504,6 @@ static void gtk4_display_init(DisplayState *ds, DisplayOptions *opts)
 #endif
 
     qemu_main = NULL;
-
-    (void)display;
 }
 
 static void early_gtk4_display_init(DisplayOptions *opts)
