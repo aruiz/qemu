@@ -101,7 +101,7 @@ struct Gtk4DisplayState {
     GSimpleAction *show_tabs_action;
     GSimpleAction *show_menubar_action;
 
-    GtkShortcutController *shortcut_controller;
+    GSimpleActionGroup *action_group;
 
     int nb_vcs;
     VirtualConsole4 vc[MAX_VCS];

@@ -69,6 +69,9 @@
 static const guint16 *keycode_map;
 static size_t keycode_maplen;
 
+static void gd4_add_shortcut(GtkWidget *widget, guint keyval,
+                              GdkModifierType mods, const char *action);
+
 bool gtk4_use_gl_area;
 
 static struct touch_slot touch_slots[INPUT_EVENT_SLOTS_MAX];
@@ -631,6 +634,18 @@ static void gd4_change_page(GtkNotebook *nb, GtkWidget *child, guint page,
     gd4_update_cursor(vc);
 }
 
+static void gd4_action_switch_vc(GSimpleAction *action, GVariant *param,
+                                  gpointer opaque)
+{
+    Gtk4DisplayState *s = opaque;
+    const char *name = g_action_get_name(G_ACTION(action));
+    int idx = name[strlen("switch-vc")] - '0';
+
+    if (idx >= 0 && idx < s->nb_vcs) {
+        gtk_notebook_set_current_page(GTK_NOTEBOOK(s->notebook), idx);
+    }
+}
+
 /** Console initialization **/
 
 static bool gd4_scale_valid(double scale)
@@ -693,6 +708,13 @@ static void gd4_vc_gfx_init(Gtk4DisplayState *s, VirtualConsole4 *vc,
     register_displaychangelistener(&vc->gfx.dcl);
 
     gd4_setup_input_controllers(vc);
+
+    if (idx < 10) {
+        char action_name[32];
+        snprintf(action_name, sizeof(action_name), "display.switch-vc%d", idx);
+        gd4_add_shortcut(s->window, GDK_KEY_1 + idx, HOTKEY_MODIFIERS,
+                          action_name);
+    }
 
     if (dpy_ui_info_supported(vc->gfx.dcl.con)) {
         zoom_to_fit = true;
@@ -786,10 +808,43 @@ static void gd4_create_menus(Gtk4DisplayState *s)
     s->menu_bar = gtk_popover_menu_bar_new_from_model(
         G_MENU_MODEL(menubar_model));
 
+    s->action_group = actions;
+
     g_object_unref(menubar_model);
     g_object_unref(zoom_section);
     g_object_unref(tabs_section);
-    g_object_unref(actions);
+}
+
+static void gd4_add_shortcut(GtkWidget *widget, guint keyval,
+                              GdkModifierType mods, const char *action)
+{
+    GtkShortcut *shortcut;
+    GtkShortcutTrigger *trigger;
+    GtkShortcutAction *act;
+
+    trigger = gtk_keyval_trigger_new(keyval, mods);
+    act = gtk_named_action_new(action);
+    shortcut = gtk_shortcut_new(trigger, act);
+
+    GtkEventController *controller = gtk_shortcut_controller_new();
+    gtk_shortcut_controller_set_scope(
+        GTK_SHORTCUT_CONTROLLER(controller), GTK_SHORTCUT_SCOPE_GLOBAL);
+    gtk_shortcut_controller_add_shortcut(
+        GTK_SHORTCUT_CONTROLLER(controller), shortcut);
+    gtk_widget_add_controller(widget, controller);
+}
+
+static void gd4_setup_shortcuts(Gtk4DisplayState *s)
+{
+    GtkWidget *win = s->window;
+
+    gd4_add_shortcut(win, GDK_KEY_f, HOTKEY_MODIFIERS, "display.fullscreen");
+    gd4_add_shortcut(win, GDK_KEY_plus, HOTKEY_MODIFIERS, "display.zoom-in");
+    gd4_add_shortcut(win, GDK_KEY_equal, HOTKEY_MODIFIERS, "display.zoom-in");
+    gd4_add_shortcut(win, GDK_KEY_minus, HOTKEY_MODIFIERS, "display.zoom-out");
+    gd4_add_shortcut(win, GDK_KEY_0, HOTKEY_MODIFIERS, "display.zoom-fixed");
+    gd4_add_shortcut(win, GDK_KEY_q, HOTKEY_MODIFIERS, "display.quit");
+    gd4_add_shortcut(win, GDK_KEY_m, HOTKEY_MODIFIERS, "display.show-menubar");
 }
 
 /** Window close handler **/
@@ -855,11 +910,12 @@ static void gtk4_display_init(DisplayState *ds, DisplayOptions *opts)
     qemu_add_vm_change_state_handler(gd4_change_runstate, s);
 
     gd4_create_menus(s);
+    gd4_setup_shortcuts(s);
 
     gtk_notebook_set_show_tabs(GTK_NOTEBOOK(s->notebook), FALSE);
     gtk_notebook_set_show_border(GTK_NOTEBOOK(s->notebook), FALSE);
 
-    /* Create console tabs */
+    /* Create console tabs and register per-VC switch actions */
     for (idx = 0;; idx++) {
         con = qemu_console_lookup_by_index(idx);
         if (!con) {
@@ -867,6 +923,17 @@ static void gtk4_display_init(DisplayState *ds, DisplayOptions *opts)
         }
         gd4_vc_gfx_init(s, &s->vc[idx], con, idx);
         s->nb_vcs++;
+
+        if (idx < 10) {
+            char action_name[32];
+            snprintf(action_name, sizeof(action_name), "switch-vc%d", idx);
+            GSimpleAction *swa = g_simple_action_new(action_name, NULL);
+            g_signal_connect(swa, "activate",
+                             G_CALLBACK(gd4_action_switch_vc), s);
+            g_action_map_add_action(G_ACTION_MAP(s->action_group),
+                                    G_ACTION(swa));
+            g_object_unref(swa);
+        }
     }
 
     g_signal_connect(s->notebook, "switch-page",
