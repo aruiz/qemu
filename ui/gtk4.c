@@ -236,8 +236,7 @@ void gd4_update_monitor_refresh_rate(VirtualConsole4 *vc, GtkWidget *widget)
         GUI_REFRESH_INTERVAL_DEFAULT;
 }
 
-static void G_GNUC_UNUSED gd4_set_ui_size(VirtualConsole4 *vc,
-                                          gint width, gint height)
+static void gd4_set_ui_size(VirtualConsole4 *vc, gint width, gint height)
 {
     QemuUIInfo info;
 
@@ -444,11 +443,378 @@ static void gd4_mouse_mode_change(Notifier *notify, void *data)
     }
 }
 
-/** GTK4 Input — stubs to be filled in Phase 3 **/
+/** GTK4 Input **/
+
+static int gd4_map_keycode(int scancode)
+{
+    if (!keycode_map) {
+        return 0;
+    }
+    if (scancode > (int)keycode_maplen) {
+        return 0;
+    }
+    return keycode_map[scancode];
+}
+
+static void gd4_release_modifiers(Gtk4DisplayState *s)
+{
+    VirtualConsole4 *vc = s->kbd_owner;
+    if (vc && vc->gfx.kbd) {
+        qkbd_state_lift_all_keys(vc->gfx.kbd);
+    }
+}
+
+static gboolean gd4_grab_on_hover(Gtk4DisplayState *s)
+{
+    return s->grab_on_hover_action &&
+        g_variant_get_boolean(
+            g_action_get_state(G_ACTION(s->grab_on_hover_action)));
+}
+
+static void gd4_grab_update(VirtualConsole4 *vc, bool kbd, bool ptr)
+{
+    GdkSurface *surface = gtk_native_get_surface(
+        gtk_widget_get_native(vc->gfx.drawing_area));
+    if (!surface) {
+        return;
+    }
+
+    GdkToplevel *toplevel = GDK_TOPLEVEL(surface);
+    if (kbd || ptr) {
+        gdk_toplevel_inhibit_system_shortcuts(toplevel, NULL);
+    } else {
+        gdk_toplevel_restore_system_shortcuts(toplevel);
+    }
+
+    if (ptr) {
+        gtk_widget_set_cursor(vc->gfx.drawing_area, vc->s->null_cursor);
+    } else {
+        gtk_widget_set_cursor(vc->gfx.drawing_area, NULL);
+    }
+}
+
+static void gd4_grab_keyboard(VirtualConsole4 *vc, const char *reason)
+{
+    if (vc->s->kbd_owner) {
+        if (vc->s->kbd_owner == vc) {
+            return;
+        } else {
+            gd4_grab_update(vc->s->kbd_owner,
+                            false, vc->s->ptr_owner == vc->s->kbd_owner);
+            vc->s->kbd_owner = NULL;
+        }
+    }
+
+    gd4_grab_update(vc, true, vc->s->ptr_owner == vc);
+    vc->s->kbd_owner = vc;
+    gd4_update_caption(vc->s);
+}
+
+static void gd4_ungrab_keyboard(Gtk4DisplayState *s)
+{
+    VirtualConsole4 *vc = s->kbd_owner;
+    if (!vc) {
+        return;
+    }
+    s->kbd_owner = NULL;
+
+    gd4_grab_update(vc, false, s->ptr_owner == vc);
+    gd4_update_caption(s);
+}
+
+static void gd4_grab_pointer(VirtualConsole4 *vc, const char *reason)
+{
+    if (vc->s->ptr_owner) {
+        if (vc->s->ptr_owner == vc) {
+            return;
+        } else {
+            gd4_grab_update(vc->s->ptr_owner,
+                            vc->s->kbd_owner == vc->s->ptr_owner, false);
+            vc->s->ptr_owner = NULL;
+        }
+    }
+
+    gd4_grab_update(vc, vc->s->kbd_owner == vc, true);
+    vc->s->ptr_owner = vc;
+    gd4_update_caption(vc->s);
+}
+
+static void gd4_ungrab_pointer(Gtk4DisplayState *s)
+{
+    VirtualConsole4 *vc = s->ptr_owner;
+    if (!vc) {
+        return;
+    }
+    s->ptr_owner = NULL;
+
+    gd4_grab_update(vc, s->kbd_owner == vc, false);
+    gd4_update_caption(s);
+}
+
+static gboolean G_GNUC_UNUSED gd4_is_grab_active(Gtk4DisplayState *s)
+{
+    return s->grab_action &&
+        g_variant_get_boolean(
+            g_action_get_state(G_ACTION(s->grab_action)));
+}
+
+static gboolean gd4_key_pressed(GtkEventControllerKey *ctrl, guint keyval,
+                                 guint keycode, GdkModifierType state,
+                                 gpointer opaque)
+{
+    VirtualConsole4 *vc = opaque;
+    int qcode;
+
+    if (keyval == GDK_KEY_Pause) {
+        qkbd_state_key_event(vc->gfx.kbd, Q_KEY_CODE_PAUSE, true);
+        return TRUE;
+    }
+
+    qcode = gd4_map_keycode(keycode);
+    qkbd_state_key_event(vc->gfx.kbd, qcode, true);
+    return TRUE;
+}
+
+static void gd4_key_released(GtkEventControllerKey *ctrl, guint keyval,
+                              guint keycode, GdkModifierType state,
+                              gpointer opaque)
+{
+    VirtualConsole4 *vc = opaque;
+    int qcode;
+
+    if (keyval == GDK_KEY_Pause) {
+        qkbd_state_key_event(vc->gfx.kbd, Q_KEY_CODE_PAUSE, false);
+        return;
+    }
+
+    qcode = gd4_map_keycode(keycode);
+    qkbd_state_key_event(vc->gfx.kbd, qcode, false);
+}
+
+static void gd4_motion(GtkEventControllerMotion *ctrl,
+                        double x, double y, gpointer opaque)
+{
+    VirtualConsole4 *vc = opaque;
+    Gtk4DisplayState *s = vc->s;
+    int fbx, fby;
+    int wx_offset, wy_offset;
+    int wh_surface, ww_surface;
+    int ww_widget, wh_widget;
+
+    if (!vc->gfx.ds) {
+        return;
+    }
+
+    ww_surface = surface_width(vc->gfx.ds) * vc->gfx.scale_x;
+    wh_surface = surface_height(vc->gfx.ds) * vc->gfx.scale_y;
+    ww_widget = gtk_widget_get_width(vc->gfx.drawing_area);
+    wh_widget = gtk_widget_get_height(vc->gfx.drawing_area);
+
+    wx_offset = wy_offset = 0;
+    if (ww_widget > ww_surface) {
+        wx_offset = (ww_widget - ww_surface) / 2;
+    }
+    if (wh_widget > wh_surface) {
+        wy_offset = (wh_widget - wh_surface) / 2;
+    }
+
+    fbx = (x - wx_offset) / vc->gfx.scale_x;
+    fby = (y - wy_offset) / vc->gfx.scale_y;
+
+    if (qemu_input_is_absolute(vc->gfx.dcl.con)) {
+        if (fbx < 0 || fby < 0 ||
+            fbx >= surface_width(vc->gfx.ds) ||
+            fby >= surface_height(vc->gfx.ds)) {
+            return;
+        }
+        qemu_input_queue_abs(vc->gfx.dcl.con, INPUT_AXIS_X, fbx,
+                             0, surface_width(vc->gfx.ds));
+        qemu_input_queue_abs(vc->gfx.dcl.con, INPUT_AXIS_Y, fby,
+                             0, surface_height(vc->gfx.ds));
+        qemu_input_event_sync();
+    } else if (s->last_set && s->ptr_owner == vc) {
+        qemu_input_queue_rel(vc->gfx.dcl.con, INPUT_AXIS_X,
+                             fbx - s->last_x);
+        qemu_input_queue_rel(vc->gfx.dcl.con, INPUT_AXIS_Y,
+                             fby - s->last_y);
+        qemu_input_event_sync();
+    }
+    s->last_x = fbx;
+    s->last_y = fby;
+    s->last_set = TRUE;
+}
+
+static void gd4_motion_enter(GtkEventControllerMotion *ctrl,
+                              double x, double y, gpointer opaque)
+{
+    VirtualConsole4 *vc = opaque;
+    Gtk4DisplayState *s = vc->s;
+
+    if (gd4_grab_on_hover(s)) {
+        gd4_grab_keyboard(vc, "grab-on-hover");
+    }
+}
+
+static void gd4_motion_leave(GtkEventControllerMotion *ctrl,
+                              gpointer opaque)
+{
+    VirtualConsole4 *vc = opaque;
+    Gtk4DisplayState *s = vc->s;
+
+    if (gd4_grab_on_hover(s)) {
+        gd4_ungrab_keyboard(s);
+    }
+}
+
+static void gd4_button_pressed(GtkGestureClick *gesture, int n_press,
+                                double x, double y, gpointer opaque)
+{
+    VirtualConsole4 *vc = opaque;
+    Gtk4DisplayState *s = vc->s;
+    guint button = gtk_gesture_single_get_current_button(
+        GTK_GESTURE_SINGLE(gesture));
+    InputButton btn;
+
+    if (button == 1 && !qemu_input_is_absolute(vc->gfx.dcl.con) &&
+        s->ptr_owner != vc) {
+        gd4_grab_pointer(vc, "relative-mode-click");
+        return;
+    }
+
+    if (button == 1) {
+        btn = INPUT_BUTTON_LEFT;
+    } else if (button == 2) {
+        btn = INPUT_BUTTON_MIDDLE;
+    } else if (button == 3) {
+        btn = INPUT_BUTTON_RIGHT;
+    } else if (button == 8) {
+        btn = INPUT_BUTTON_SIDE;
+    } else if (button == 9) {
+        btn = INPUT_BUTTON_EXTRA;
+    } else {
+        return;
+    }
+
+    qemu_input_queue_btn(vc->gfx.dcl.con, btn, true);
+    qemu_input_event_sync();
+}
+
+static void gd4_button_released(GtkGestureClick *gesture, int n_press,
+                                 double x, double y, gpointer opaque)
+{
+    guint button = gtk_gesture_single_get_current_button(
+        GTK_GESTURE_SINGLE(gesture));
+    VirtualConsole4 *vc = opaque;
+    InputButton btn;
+
+    if (button == 1) {
+        btn = INPUT_BUTTON_LEFT;
+    } else if (button == 2) {
+        btn = INPUT_BUTTON_MIDDLE;
+    } else if (button == 3) {
+        btn = INPUT_BUTTON_RIGHT;
+    } else if (button == 8) {
+        btn = INPUT_BUTTON_SIDE;
+    } else if (button == 9) {
+        btn = INPUT_BUTTON_EXTRA;
+    } else {
+        return;
+    }
+
+    qemu_input_queue_btn(vc->gfx.dcl.con, btn, false);
+    qemu_input_event_sync();
+}
+
+static gboolean gd4_scroll(GtkEventControllerScroll *ctrl,
+                            double dx, double dy, gpointer opaque)
+{
+    VirtualConsole4 *vc = opaque;
+    InputButton btn;
+
+    if (dy > 0) {
+        btn = INPUT_BUTTON_WHEEL_DOWN;
+    } else if (dy < 0) {
+        btn = INPUT_BUTTON_WHEEL_UP;
+    } else if (dx > 0) {
+        btn = INPUT_BUTTON_WHEEL_RIGHT;
+    } else if (dx < 0) {
+        btn = INPUT_BUTTON_WHEEL_LEFT;
+    } else {
+        return FALSE;
+    }
+
+    qemu_input_queue_btn(vc->gfx.dcl.con, btn, true);
+    qemu_input_event_sync();
+    qemu_input_queue_btn(vc->gfx.dcl.con, btn, false);
+    qemu_input_event_sync();
+    return TRUE;
+}
+
+static void gd4_focus_enter(GtkEventControllerFocus *ctrl, gpointer opaque)
+{
+    (void)opaque;
+}
+
+static void gd4_focus_leave(GtkEventControllerFocus *ctrl, gpointer opaque)
+{
+    VirtualConsole4 *vc = opaque;
+    gd4_release_modifiers(vc->s);
+}
+
+static void gd4_resize(GtkDrawingArea *area, gint width, gint height,
+                        gpointer opaque)
+{
+    VirtualConsole4 *vc = opaque;
+    gd4_set_ui_size(vc, width, height);
+}
 
 static void gd4_setup_input_controllers(VirtualConsole4 *vc)
 {
-    /* Will be implemented in Phase 3 (Input events) */
+    GtkWidget *da = vc->gfx.drawing_area;
+    GtkEventController *ctrl;
+    GtkGesture *gesture;
+
+    /* Keyboard */
+    ctrl = gtk_event_controller_key_new();
+    g_signal_connect(ctrl, "key-pressed",
+                     G_CALLBACK(gd4_key_pressed), vc);
+    g_signal_connect(ctrl, "key-released",
+                     G_CALLBACK(gd4_key_released), vc);
+    gtk_widget_add_controller(da, ctrl);
+
+    /* Motion (also handles enter/leave) */
+    ctrl = gtk_event_controller_motion_new();
+    g_signal_connect(ctrl, "motion", G_CALLBACK(gd4_motion), vc);
+    g_signal_connect(ctrl, "enter", G_CALLBACK(gd4_motion_enter), vc);
+    g_signal_connect(ctrl, "leave", G_CALLBACK(gd4_motion_leave), vc);
+    gtk_widget_add_controller(da, ctrl);
+
+    /* Mouse buttons — allow all buttons */
+    gesture = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), 0);
+    g_signal_connect(gesture, "pressed",
+                     G_CALLBACK(gd4_button_pressed), vc);
+    g_signal_connect(gesture, "released",
+                     G_CALLBACK(gd4_button_released), vc);
+    gtk_widget_add_controller(da, GTK_EVENT_CONTROLLER(gesture));
+
+    /* Scroll */
+    ctrl = gtk_event_controller_scroll_new(
+        GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES |
+        GTK_EVENT_CONTROLLER_SCROLL_DISCRETE);
+    g_signal_connect(ctrl, "scroll", G_CALLBACK(gd4_scroll), vc);
+    gtk_widget_add_controller(da, ctrl);
+
+    /* Focus */
+    ctrl = gtk_event_controller_focus_new();
+    g_signal_connect(ctrl, "enter", G_CALLBACK(gd4_focus_enter), vc);
+    g_signal_connect(ctrl, "leave", G_CALLBACK(gd4_focus_leave), vc);
+    gtk_widget_add_controller(da, ctrl);
+
+    /* Resize (for non-GL drawing areas) */
+    if (GTK_IS_DRAWING_AREA(da) && !GTK_IS_GL_AREA(da)) {
+        g_signal_connect(da, "resize", G_CALLBACK(gd4_resize), vc);
+    }
 }
 
 /** Keycode mapping **/
@@ -592,6 +958,29 @@ static void gd4_action_zoom_fit(GSimpleAction *action, GVariant *state,
         gd4_update_windowsize(vc);
         gtk_widget_queue_draw(vc->gfx.drawing_area);
     }
+}
+
+static void gd4_action_grab_input(GSimpleAction *action, GVariant *state,
+                                   gpointer opaque)
+{
+    Gtk4DisplayState *s = opaque;
+    VirtualConsole4 *vc = gd4_vc_find_current(s);
+
+    g_simple_action_set_state(action, state);
+    gboolean val = g_variant_get_boolean(state);
+
+    if (!vc || vc->type != GD4_VC_GFX) {
+        return;
+    }
+
+    if (val) {
+        gd4_grab_keyboard(vc, "user-request-main-window");
+        gd4_grab_pointer(vc, "user-request-main-window");
+    } else {
+        gd4_ungrab_keyboard(s);
+        gd4_ungrab_pointer(s);
+    }
+    gd4_update_cursor(vc);
 }
 
 static void gd4_action_show_tabs(GSimpleAction *action, GVariant *state,
@@ -758,6 +1147,8 @@ static void gd4_create_menus(Gtk4DisplayState *s)
         { "zoom-out",   gd4_action_zoom_out },
         { "zoom-fixed", gd4_action_zoom_fixed },
         { "zoom-fit",   NULL, NULL, "false", gd4_action_zoom_fit },
+        { "grab-input",     NULL, NULL, "false", gd4_action_grab_input },
+        { "grab-on-hover",  NULL, NULL, "false", NULL },
         { "show-tabs",  NULL, NULL, "false", gd4_action_show_tabs },
         { "show-menubar", NULL, NULL, "true", gd4_action_show_menubar },
     };
@@ -771,6 +1162,10 @@ static void gd4_create_menus(Gtk4DisplayState *s)
         g_action_map_lookup_action(G_ACTION_MAP(actions), "pause"));
     s->zoom_fit_action = G_SIMPLE_ACTION(
         g_action_map_lookup_action(G_ACTION_MAP(actions), "zoom-fit"));
+    s->grab_action = G_SIMPLE_ACTION(
+        g_action_map_lookup_action(G_ACTION_MAP(actions), "grab-input"));
+    s->grab_on_hover_action = G_SIMPLE_ACTION(
+        g_action_map_lookup_action(G_ACTION_MAP(actions), "grab-on-hover"));
     s->show_tabs_action = G_SIMPLE_ACTION(
         g_action_map_lookup_action(G_ACTION_MAP(actions), "show-tabs"));
     s->show_menubar_action = G_SIMPLE_ACTION(
@@ -794,6 +1189,11 @@ static void gd4_create_menus(Gtk4DisplayState *s)
     g_menu_append(zoom_section, _("Zoom To _Fit"), "display.zoom-fit");
     g_menu_append_section(s->view_menu, NULL, G_MENU_MODEL(zoom_section));
 
+    GMenu *grab_section = g_menu_new();
+    g_menu_append(grab_section, _("_Grab Input"), "display.grab-input");
+    g_menu_append(grab_section, _("Grab On _Hover"), "display.grab-on-hover");
+    g_menu_append_section(s->view_menu, NULL, G_MENU_MODEL(grab_section));
+
     GMenu *tabs_section = g_menu_new();
     g_menu_append(tabs_section, _("Show _Tabs"), "display.show-tabs");
     g_menu_append(tabs_section, _("Show _Menubar"), "display.show-menubar");
@@ -812,6 +1212,7 @@ static void gd4_create_menus(Gtk4DisplayState *s)
 
     g_object_unref(menubar_model);
     g_object_unref(zoom_section);
+    g_object_unref(grab_section);
     g_object_unref(tabs_section);
 }
 
@@ -845,6 +1246,7 @@ static void gd4_setup_shortcuts(Gtk4DisplayState *s)
     gd4_add_shortcut(win, GDK_KEY_0, HOTKEY_MODIFIERS, "display.zoom-fixed");
     gd4_add_shortcut(win, GDK_KEY_q, HOTKEY_MODIFIERS, "display.quit");
     gd4_add_shortcut(win, GDK_KEY_m, HOTKEY_MODIFIERS, "display.show-menubar");
+    gd4_add_shortcut(win, GDK_KEY_g, HOTKEY_MODIFIERS, "display.grab-input");
 }
 
 /** Window close handler **/
