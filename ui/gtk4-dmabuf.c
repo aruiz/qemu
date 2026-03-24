@@ -22,15 +22,30 @@
 #include <drm_fourcc.h>
 #endif
 
+typedef struct {
+    QemuDmaBuf *dmabuf;
+    int duped_fds[4];
+    int num_fds;
+} Gtk4DmabufTextureData;
+
 static void gd4_dmabuf_texture_released(gpointer data)
 {
-    QemuDmaBuf *dmabuf = data;
-    int fence_fd = qemu_dmabuf_get_fence_fd(dmabuf);
+    Gtk4DmabufTextureData *td = data;
+    int i, fence_fd;
 
+    for (i = 0; i < td->num_fds; i++) {
+        if (td->duped_fds[i] >= 0) {
+            close(td->duped_fds[i]);
+        }
+    }
+
+    fence_fd = qemu_dmabuf_get_fence_fd(td->dmabuf);
     if (fence_fd >= 0) {
         close(fence_fd);
-        qemu_dmabuf_set_fence_fd(dmabuf, -1);
+        qemu_dmabuf_set_fence_fd(td->dmabuf, -1);
     }
+
+    g_free(td);
 }
 
 static GdkTexture *gd4_dmabuf_build_texture(VirtualConsole4 *vc,
@@ -57,10 +72,24 @@ static GdkTexture *gd4_dmabuf_build_texture(VirtualConsole4 *vc,
     strides = qemu_dmabuf_get_strides(dmabuf, &nstrides);
     offsets = qemu_dmabuf_get_offsets(dmabuf, &noffsets);
 
+    Gtk4DmabufTextureData *td;
+
     if (!fds || nfds == 0) {
         error_report("gtk4-dmabuf: no fds available");
         return NULL;
     }
+
+    /*
+     * udmabuf creates linear buffers but reports DRM_FORMAT_MOD_INVALID;
+     * GDK rejects that, so map it to LINEAR.
+     */
+    if (modifier == DRM_FORMAT_MOD_INVALID) {
+        modifier = DRM_FORMAT_MOD_LINEAR;
+    }
+
+    td = g_new0(Gtk4DmabufTextureData, 1);
+    td->dmabuf = dmabuf;
+    td->num_fds = MIN(num_planes, (unsigned)nfds);
 
     display = gtk_widget_get_display(vc->gfx.drawing_area);
 
@@ -73,7 +102,17 @@ static GdkTexture *gd4_dmabuf_build_texture(VirtualConsole4 *vc,
     gdk_dmabuf_texture_builder_set_n_planes(builder, num_planes);
 
     for (i = 0; i < num_planes && (int)i < nfds; i++) {
-        gdk_dmabuf_texture_builder_set_fd(builder, i, fds[i]);
+        td->duped_fds[i] = dup(fds[i]);
+        if (td->duped_fds[i] < 0) {
+            error_report("gtk4-dmabuf: dup fd %d failed: %s",
+                         fds[i], strerror(errno));
+            for (int j = 0; j < (int)i; j++) {
+                close(td->duped_fds[j]);
+            }
+            g_free(td);
+            return NULL;
+        }
+        gdk_dmabuf_texture_builder_set_fd(builder, i, td->duped_fds[i]);
         if ((int)i < nstrides) {
             gdk_dmabuf_texture_builder_set_stride(builder, i, strides[i]);
         }
@@ -84,7 +123,7 @@ static GdkTexture *gd4_dmabuf_build_texture(VirtualConsole4 *vc,
 
     texture = gdk_dmabuf_texture_builder_build(builder,
                                                 gd4_dmabuf_texture_released,
-                                                dmabuf,
+                                                td,
                                                 &error);
     g_object_unref(builder);
 
@@ -92,6 +131,10 @@ static GdkTexture *gd4_dmabuf_build_texture(VirtualConsole4 *vc,
         error_report("gtk4-dmabuf: failed to build texture: %s",
                      error ? error->message : "unknown");
         g_clear_error(&error);
+        for (i = 0; i < (unsigned)td->num_fds; i++) {
+            close(td->duped_fds[i]);
+        }
+        g_free(td);
         return NULL;
     }
 
