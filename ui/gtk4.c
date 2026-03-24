@@ -507,7 +507,11 @@ static bool
 gd4_gl_area_is_compatible_dcl(DisplayGLCtx *dgc,
                               DisplayChangeListener *dcl)
 {
-    return dcl->ops == &dcl4_gl_area_ops;
+    return dcl->ops == &dcl4_gl_area_ops
+#if defined(CONFIG_GBM)
+        || dcl->ops == &dcl4_dmabuf_ops
+#endif
+        ;
 }
 
 static const DisplayGLCtxOps gl4_area_ctx_ops = {
@@ -1166,7 +1170,11 @@ static void gd4_vc_gfx_init(Gtk4DisplayState *s, VirtualConsole4 *vc,
     if (display_opengl) {
         if (gtk4_use_gl_area) {
             vc->gfx.drawing_area = gtk_gl_area_new();
+#if defined(CONFIG_GBM)
+            vc->gfx.dcl.ops = &dcl4_dmabuf_ops;
+#else
             vc->gfx.dcl.ops = &dcl4_gl_area_ops;
+#endif
             vc->gfx.dgc.ops = &gl4_area_ctx_ops;
         } else {
             vc->gfx.drawing_area = gtk_drawing_area_new();
@@ -1196,8 +1204,25 @@ static void gd4_vc_gfx_init(Gtk4DisplayState *s, VirtualConsole4 *vc,
     }
 
     vc->type = GD4_VC_GFX;
-    vc->tab_item = vc->gfx.drawing_area;
     vc->focus = vc->gfx.drawing_area;
+
+#if defined(CONFIG_OPENGL) && defined(CONFIG_GBM)
+    if (display_opengl) {
+        GtkWidget *overlay = gtk_overlay_new();
+        gtk_overlay_set_child(GTK_OVERLAY(overlay), vc->gfx.drawing_area);
+
+        gd4_dmabuf_init_offload(vc);
+        vc->gfx.has_dmabuf = true;
+
+        gtk_overlay_add_overlay(GTK_OVERLAY(overlay), vc->gfx.offload);
+        gtk_widget_set_visible(vc->gfx.offload, FALSE);
+
+        vc->tab_item = overlay;
+    } else
+#endif
+    {
+        vc->tab_item = vc->gfx.drawing_area;
+    }
     gtk_notebook_append_page(GTK_NOTEBOOK(s->notebook),
                              vc->tab_item, gtk_label_new(vc->label));
 

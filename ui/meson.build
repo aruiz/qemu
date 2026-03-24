@@ -116,6 +116,7 @@ if gtk.found()
     endif
     gtk_ss.add(when: x11, if_true: files('x_keymap.c'))
     gtk_ss.add(when: opengl, if_true: files('gtk4-gl-area.c'))
+    gtk_ss.add(when: [opengl, gbm], if_true: files('gtk4-dmabuf.c'))
   else
     gtk_ss.add(gtk, vte, pixman, files('gtk.c'))
     if have_gtk_clipboard

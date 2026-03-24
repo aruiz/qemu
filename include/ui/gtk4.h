@@ -175,4 +175,13 @@ int gd4_gl_area_make_current(DisplayGLCtx *dgc,
 /* ui/gtk4-clipboard.c */
 void gd4_clipboard_init(Gtk4DisplayState *gd);
 
+/* ui/gtk4-dmabuf.c */
+extern const DisplayChangeListenerOps dcl4_dmabuf_ops;
+void gd4_dmabuf_init_offload(VirtualConsole4 *vc);
+void gd4_dmabuf_scanout(DisplayChangeListener *dcl, QemuDmaBuf *dmabuf);
+void gd4_dmabuf_scanout_flush(DisplayChangeListener *dcl,
+                               uint32_t x, uint32_t y,
+                               uint32_t w, uint32_t h);
+void gd4_dmabuf_scanout_disable(DisplayChangeListener *dcl);
+
 #endif /* UI_GTK4_H */
