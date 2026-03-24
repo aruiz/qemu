@@ -250,6 +250,99 @@ static void gd4_set_ui_size(VirtualConsole4 *vc, gint width, gint height)
     dpy_set_ui_info(vc->gfx.dcl.con, &info, true);
 }
 
+/** Drawing **/
+
+static void gd4_draw_func(GtkDrawingArea *area, cairo_t *cr,
+                           int width, int height, gpointer opaque)
+{
+    VirtualConsole4 *vc = opaque;
+    int wx_offset, wy_offset;
+    int ww_surface, wh_surface;
+    int fbw, fbh;
+    pixman_image_t *image;
+
+    if (!vc->gfx.ds) {
+        return;
+    }
+
+    gd4_update_monitor_refresh_rate(vc,
+        vc->window ? vc->window : vc->s->window);
+
+    image = vc->gfx.convert ? vc->gfx.convert : vc->gfx.ds->image;
+    fbw = pixman_image_get_width(image);
+    fbh = pixman_image_get_height(image);
+
+    gd4_update_scale(vc, width, height, fbw, fbh);
+
+    ww_surface = fbw * vc->gfx.scale_x;
+    wh_surface = fbh * vc->gfx.scale_y;
+
+    wx_offset = wy_offset = 0;
+    if (width > ww_surface) {
+        wx_offset = (width - ww_surface) / 2;
+    }
+    if (height > wh_surface) {
+        wy_offset = (height - wh_surface) / 2;
+    }
+
+    cairo_rectangle(cr, 0, 0, width, height);
+    cairo_rectangle(cr, wx_offset + ww_surface, wy_offset,
+                    -1 * ww_surface, wh_surface);
+    cairo_fill(cr);
+
+    {
+        cairo_surface_t *surf;
+
+        surf = cairo_image_surface_create_for_data(
+            (unsigned char *)pixman_image_get_data(image),
+            CAIRO_FORMAT_RGB24,
+            pixman_image_get_width(image),
+            pixman_image_get_height(image),
+            pixman_image_get_stride(image));
+
+        cairo_scale(cr, vc->gfx.scale_x, vc->gfx.scale_y);
+        cairo_set_source_surface(cr,
+                                 surf,
+                                 wx_offset / vc->gfx.scale_x,
+                                 wy_offset / vc->gfx.scale_y);
+        cairo_paint(cr);
+        cairo_surface_destroy(surf);
+    }
+}
+
+#if defined(CONFIG_OPENGL)
+
+static gboolean gd4_render_event(GtkGLArea *area, GdkGLContext *context,
+                                  void *opaque)
+{
+    VirtualConsole4 *vc = opaque;
+
+    if (vc->gfx.gls) {
+        gd4_gl_area_draw(vc);
+    }
+    return TRUE;
+}
+
+static void gd4_gl_resize_event(GtkGLArea *area,
+                                 gint width, gint height, gpointer opaque)
+{
+    VirtualConsole4 *vc = opaque;
+    double pw = width, ph = height;
+    double sx = vc->gfx.scale_x, sy = vc->gfx.scale_y;
+    GdkSurface *surface = gtk_native_get_surface(
+        gtk_widget_get_native(GTK_WIDGET(area)));
+    const int gs = surface ? gdk_surface_get_scale_factor(surface) : 1;
+
+    if (!vc->s->free_scale && !vc->s->full_screen) {
+        pw /= sx;
+        ph /= sy;
+    }
+
+    gd4_set_ui_size(vc, pw / gs, ph / gs);
+}
+
+#endif
+
 /** DisplayState Callbacks **/
 
 static void gd4_update(DisplayChangeListener *dcl,
@@ -259,6 +352,12 @@ static void gd4_update(DisplayChangeListener *dcl,
 
     if (!gtk_widget_get_realized(vc->gfx.drawing_area)) {
         return;
+    }
+
+    if (vc->gfx.convert) {
+        pixman_image_composite(PIXMAN_OP_SRC, vc->gfx.ds->image,
+                               NULL, vc->gfx.convert,
+                               fbx, fby, 0, 0, fbx, fby, fbw, fbh);
     }
 
     gtk_widget_queue_draw(vc->gfx.drawing_area);
@@ -1081,6 +1180,20 @@ static void gd4_vc_gfx_init(Gtk4DisplayState *s, VirtualConsole4 *vc,
     }
 
     gtk_widget_set_focusable(vc->gfx.drawing_area, TRUE);
+
+#if defined(CONFIG_OPENGL)
+    if (display_opengl && gtk4_use_gl_area) {
+        g_signal_connect(vc->gfx.drawing_area, "render",
+                         G_CALLBACK(gd4_render_event), vc);
+        g_signal_connect(vc->gfx.drawing_area, "resize",
+                         G_CALLBACK(gd4_gl_resize_event), vc);
+    } else
+#endif
+    {
+        gtk_drawing_area_set_draw_func(
+            GTK_DRAWING_AREA(vc->gfx.drawing_area),
+            (GtkDrawingAreaDrawFunc)gd4_draw_func, vc, NULL);
+    }
 
     vc->type = GD4_VC_GFX;
     vc->tab_item = vc->gfx.drawing_area;
