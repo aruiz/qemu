@@ -1922,32 +1922,55 @@ endif
 
 
 gtk = not_found
+gtk4 = not_found
 gtkx11 = not_found
 vte = not_found
+use_gtk4 = false
 have_gtk_clipboard = get_option('gtk_clipboard').enabled()
 
-if get_option('gtk') \
+if get_option('gtk4') \
              .disable_auto_if(not have_system) \
              .require(pixman.found(),
-                      error_message: 'cannot enable GTK if pixman is not available') \
+                      error_message: 'cannot enable GTK4 if pixman is not available') \
              .allowed()
-  gtk = dependency('gtk+-3.0', version: '>=3.22.0',
-                   method: 'pkg-config',
-                   required: get_option('gtk'))
-  if gtk.found()
-    gtkx11 = dependency('gtk+-x11-3.0', version: '>=3.22.0',
-                        method: 'pkg-config',
-                        required: false)
-    gtk = declare_dependency(dependencies: [gtk, gtkx11],
-                             version: gtk.version())
-
+  gtk4 = dependency('gtk4', version: '>=4.14.0',
+                    method: 'pkg-config',
+                    required: get_option('gtk4'))
+  if gtk4.found()
+    use_gtk4 = true
+    gtk = gtk4
     if not get_option('vte').auto() or have_system
-      vte = dependency('vte-2.91',
+      vte = dependency('vte-2.91-gtk4',
                        method: 'pkg-config',
-                       required: get_option('vte'))
+                       required: false)
     endif
-  elif have_gtk_clipboard
-    error('GTK clipboard requested, but GTK not found')
+  endif
+endif
+
+if not use_gtk4
+  if get_option('gtk') \
+               .disable_auto_if(not have_system) \
+               .require(pixman.found(),
+                        error_message: 'cannot enable GTK if pixman is not available') \
+               .allowed()
+    gtk = dependency('gtk+-3.0', version: '>=3.22.0',
+                     method: 'pkg-config',
+                     required: get_option('gtk'))
+    if gtk.found()
+      gtkx11 = dependency('gtk+-x11-3.0', version: '>=3.22.0',
+                          method: 'pkg-config',
+                          required: false)
+      gtk = declare_dependency(dependencies: [gtk, gtkx11],
+                               version: gtk.version())
+
+      if not get_option('vte').auto() or have_system
+        vte = dependency('vte-2.91',
+                         method: 'pkg-config',
+                         required: get_option('vte'))
+      endif
+    elif have_gtk_clipboard
+      error('GTK clipboard requested, but GTK not found')
+    endif
   endif
 endif
 
@@ -2466,6 +2489,7 @@ if glusterfs.found()
   config_host_data.set('CONFIG_GLUSTERFS_IOCB_HAS_STAT', glusterfs_iocb_has_stat)
 endif
 config_host_data.set('CONFIG_GTK', gtk.found())
+config_host_data.set('CONFIG_GTK4', use_gtk4)
 config_host_data.set('CONFIG_VTE', vte.found())
 config_host_data.set('CONFIG_GTK_CLIPBOARD', have_gtk_clipboard)
 config_host_data.set('CONFIG_HEXAGON_IDEF_PARSER', get_option('hexagon_idef_parser'))
@@ -4881,6 +4905,7 @@ summary_info += {'D-Bus display':     dbus_display}
 summary_info += {'SDL support':       sdl}
 summary_info += {'SDL image support': sdl_image}
 summary_info += {'GTK support':       gtk}
+summary_info += {'GTK4 backend':      use_gtk4}
 summary_info += {'pixman':            pixman}
 summary_info += {'VTE support':       vte}
 summary_info += {'PNG support':       png}
