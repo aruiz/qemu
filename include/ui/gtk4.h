@@ -89,7 +89,9 @@ typedef struct VirtualConsole4 {
 
 struct Gtk4DisplayState {
     GtkWidget *window;
-    GtkWidget *menu_bar;
+    GtkWidget *header_bar;
+    GtkWidget *machine_btn;
+    GtkWidget *view_btn;
 
     GMenu *machine_menu;
     GMenu *view_menu;

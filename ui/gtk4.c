@@ -1098,7 +1098,8 @@ static void gd4_action_show_menubar(GSimpleAction *action, GVariant *state,
 
     g_simple_action_set_state(action, state);
     gboolean val = g_variant_get_boolean(state);
-    gtk_widget_set_visible(s->menu_bar, val);
+    gtk_widget_set_visible(s->machine_btn, val);
+    gtk_widget_set_visible(s->view_btn, val);
 }
 
 static void gd4_change_page(GtkNotebook *nb, GtkWidget *child, guint page,
@@ -1267,7 +1268,6 @@ static void gd4_vc_gfx_init(Gtk4DisplayState *s, VirtualConsole4 *vc,
 
 static void gd4_create_menus(Gtk4DisplayState *s)
 {
-    GMenu *menubar_model;
     GSimpleActionGroup *actions;
 
     static const GActionEntry entries[] = {
@@ -1329,21 +1329,28 @@ static void gd4_create_menus(Gtk4DisplayState *s)
 
     GMenu *tabs_section = g_menu_new();
     g_menu_append(tabs_section, _("Show _Tabs"), "display.show-tabs");
-    g_menu_append(tabs_section, _("Show _Menubar"), "display.show-menubar");
     g_menu_append_section(s->view_menu, NULL, G_MENU_MODEL(tabs_section));
 
-    menubar_model = g_menu_new();
-    g_menu_append_submenu(menubar_model, _("_Machine"),
-                          G_MENU_MODEL(s->machine_menu));
-    g_menu_append_submenu(menubar_model, _("_View"),
-                          G_MENU_MODEL(s->view_menu));
+    /* Header bar with popover menu buttons */
+    s->header_bar = gtk_header_bar_new();
 
-    s->menu_bar = gtk_popover_menu_bar_new_from_model(
-        G_MENU_MODEL(menubar_model));
+    s->machine_btn = gtk_menu_button_new();
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(s->machine_btn),
+                                  "system-shutdown-symbolic");
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(s->machine_btn),
+                                   G_MENU_MODEL(s->machine_menu));
+
+    s->view_btn = gtk_menu_button_new();
+    gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(s->view_btn),
+                                  "open-menu-symbolic");
+    gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(s->view_btn),
+                                   G_MENU_MODEL(s->view_menu));
+
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(s->header_bar), s->machine_btn);
+    gtk_header_bar_pack_end(GTK_HEADER_BAR(s->header_bar), s->view_btn);
 
     s->action_group = actions;
 
-    g_object_unref(menubar_model);
     g_object_unref(zoom_section);
     g_object_unref(grab_section);
     g_object_unref(tabs_section);
@@ -1475,7 +1482,8 @@ static void gtk4_display_init(DisplayState *ds, DisplayOptions *opts)
 
     gd4_update_caption(s);
 
-    gtk_box_append(GTK_BOX(s->vbox), s->menu_bar);
+    gtk_window_set_titlebar(GTK_WINDOW(s->window), s->header_bar);
+
     gtk_box_append(GTK_BOX(s->vbox), s->notebook);
     gtk_widget_set_vexpand(s->notebook, TRUE);
 
@@ -1487,7 +1495,8 @@ static void gtk4_display_init(DisplayState *ds, DisplayOptions *opts)
     gtk_window_present(GTK_WINDOW(s->window));
 
     if (opts->u.gtk.has_show_menubar && !opts->u.gtk.show_menubar) {
-        gtk_widget_set_visible(s->menu_bar, FALSE);
+        gtk_widget_set_visible(s->machine_btn, FALSE);
+        gtk_widget_set_visible(s->view_btn, FALSE);
     }
 
     if (opts->has_full_screen && opts->full_screen) {
